@@ -49,6 +49,7 @@ EXPORT(int, sceFiosOverlayAddForProcess02, SceUID processId, SceFiosProcessOverl
     if (pOverlay->type != SCE_FIOS_OVERLAY_TYPE_OPAQUE)
         LOG_WARN("Using unimplemented overlay type {}.", fmt::underlying(pOverlay->type));
 
+    LOG_WARN("Overlay type {} order {}: {} -> {}", fmt::underlying(pOverlay->type), pOverlay->order, static_cast<const char *>(pOverlay->dst), static_cast<const char *>(pOverlay->src));
     *pOutID = create_overlay(emuenv.io, pOverlay);
 
     return SCE_FIOS_OK;
