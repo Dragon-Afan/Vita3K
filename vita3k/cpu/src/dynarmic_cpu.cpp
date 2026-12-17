@@ -89,7 +89,7 @@ public:
     }
 };
 
-static constexpr bool LOG_INVALID_ACCESS = false;
+static constexpr bool LOG_INVALID_ACCESS = true;
 
 // Why the JIT halts, as the mask Run() and Step() return
 static constexpr Dynarmic::HaltReason HALT_STOP = Dynarmic::HaltReason::UserDefined1;
