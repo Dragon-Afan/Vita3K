@@ -121,10 +121,7 @@ bool init(MemState &state, const bool use_page_table) {
     state.pages = std::make_unique<std::atomic<uint8_t>[]>(table_length);
 
     fault_state = &state;
-    // Once per process, so the JIT's handler, which comes later and hands on what isn't its own, stays
-    // in front of it for every app
-    static std::once_flag fault_handler_installed;
-    std::call_once(fault_handler_installed, install_fault_handler);
+    install_fault_handler();
 
     // The null pages are an allocation that is never mapped to the guest, so every access to them
     // faults
@@ -534,9 +531,6 @@ static MemPerm most_restrictive_perm(MemPerm a, MemPerm b) {
 }
 
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
-    // An empty range protects nothing
-    if (size == 0)
-        return true;
     const std::lock_guard<std::mutex> lock(state.mutex);
     ProtectSegmentInfo protect(size, perm);
     align_to_page(addr, protect.size);
@@ -549,21 +543,33 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
 
     protect.blocks.emplace(addr, std::move(block));
 
-    // Every protection it overlaps merges into it. The tree goes from the highest protection down.
-    Address start = addr;
-    Address last = addr + protect.size - 1;
-    auto it = state.protect_tree.lower_bound(last);
-    while (it != state.protect_tree.end() && it->first + (it->second.size - 1) >= addr) {
-        start = std::min(start, it->first);
-        last = std::max(last, it->first + (it->second.size - 1));
+    auto it = state.protect_tree.lower_bound(addr);
+    if (it == state.protect_tree.end() || it->first + it->second.size <= addr) {
+        if (it == state.protect_tree.begin())
+            it = state.protect_tree.end();
+        else
+            --it;
+    }
+
+    while (it != state.protect_tree.end() && it->first < addr + size) {
+        const Address start = std::min(it->first, addr);
+        protect.size = std::max(it->first + it->second.size, addr + protect.size) - start;
+        addr = start;
         protect.blocks.merge(it->second.blocks); // transfer blocks to the new protect
         protect.perm = most_restrictive_perm(protect.perm, it->second.perm);
-        it = state.protect_tree.erase(it);
-    }
-    protect.size = last - start + 1;
 
-    protect_inner(state, start, protect.size, protect.perm);
-    state.protect_tree.emplace(start, std::move(protect));
+        if (it == state.protect_tree.begin()) {
+            state.protect_tree.erase(it);
+            break;
+        }
+
+        // protect tree is in reverse order, so decrease it
+        state.protect_tree.erase(it--);
+    }
+
+    protect_inner(state, addr, protect.size, protect.perm);
+
+    state.protect_tree.emplace(addr, std::move(protect));
     return true;
 }
 
