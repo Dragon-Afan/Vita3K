@@ -503,15 +503,17 @@ static spv::Function *make_f16_pack_func(spv::Builder &b, const SpirvUtilFunctio
     // the visual output is right, not that the packed bits match the hardware, so a plain clamp to
     // the largest half before the conversion is enough: it keeps a large colour from blowing up to
     // infinity (the cause of e.g. MotoGP 14's black bike) without the per-pack bit arithmetic a
-    // bit-exact pack would need, which is far too expensive on mobile GPUs. Infinity and NaN are
-    // clamped along with everything else; their exact packed encoding is not kept, which the
-    // rendering output does not depend on.
+    // bit-exact pack would need, which is far too expensive on mobile GPUs. NaN is passed through
+    // unchanged: a clamp's result for NaN is undefined and many GPUs turn it into the largest
+    // value, which shows up as white flashes on screen. Infinity is clamped like any other value.
     const spv::Id largest_half = b.makeFloatConstant(65504.0f);
     const spv::Id smallest_half = b.makeFloatConstant(-65504.0f);
     const spv::Id largest_half_v2 = b.makeCompositeConstant(type_f32_v2, { largest_half, largest_half });
     const spv::Id smallest_half_v2 = b.makeCompositeConstant(type_f32_v2, { smallest_half, smallest_half });
-    extracted = b.createBuiltinCall(type_f32_v2, utils.std_builtins, GLSLstd450FClamp,
+    const spv::Id saturated = b.createBuiltinCall(type_f32_v2, utils.std_builtins, GLSLstd450FClamp,
         { extracted, smallest_half_v2, largest_half_v2 });
+    const spv::Id is_nan = b.createUnaryOp(spv::OpIsNan, b.makeVectorType(b.makeBoolType(), 2), extracted);
+    extracted = b.createTriOp(spv::OpSelect, type_f32_v2, is_nan, extracted, saturated);
 
     if (features.use_f16_conversion) {
         b.addCapability(spv::CapabilityFloat16);
