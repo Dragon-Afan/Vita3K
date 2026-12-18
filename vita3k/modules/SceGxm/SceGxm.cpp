@@ -1547,9 +1547,21 @@ static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_
             continue;
         if (end <= next->base)
             break;
-        // One that starts below the end of the range doesn't reach into it
-        if (address < static_cast<uint64_t>(next->base) + next->size)
-            return fail("overlaps an existing mapping");
+        // A zero-sized mapping occupies no address range and must not block
+        // a non-empty mapping that happens to cover its base address.
+        // Only non-empty existing mappings can overlap this range.
+        if (next->size && address < static_cast<uint64_t>(next->base) + next->size) {
+            LOG_ERROR(
+                "GXM mapping conflict: new range [{:#x}, {:#x}) overlaps "
+                "existing mapping [{:#x}, {:#x}) (heap {})",
+                address,
+                end,
+                next->base,
+                static_cast<uint64_t>(next->base) + next->size,
+                static_cast<int>(next->heap)
+            );
+            return fail("overlaps an existing non-empty mapping");
+        }
     }
     // An older app can't map size 0 at the base of a mapping that has a size
     if (next != mappings.end() && next->base == address && next->size && CALL_EXPORT(sceKernelGetMainModuleSdkVersion) < SIZE_ZERO_AT_MAPPING_VERSION)
