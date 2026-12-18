@@ -1506,45 +1506,38 @@ static std::optional<uint32_t> find_usse_heap_offset(const std::vector<MemoryMap
 // it. Gives where the range is in a USSE heap, 0 for the heap of sceGxmMapMemory, and nothing for a
 // range that can't be mapped.
 static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_id, GpuHeap heap, Address address, uint32_t size, uint32_t attribs) {
+    // Says why a mapping is refused, since a game that gets the error often fails right after it
+    const auto fail = [&](const char *why) {
+        LOG_ERROR("GPU memory mapping refused: {} (heap {}, address {:#x}, size {:#x}, attribs {:#x})", why, static_cast<int>(heap), address, size, attribs);
+        return std::optional<uint32_t>();
+    };
     // Whole pages, to read or to write, and in the low byte of the attributes only READ and WRITE
-    if (address % KiB(4) || size % KiB(4) || !(attribs & SCE_GXM_MEMORY_ATTRIB_RW) || ((attribs & 0xFF) & ~SCE_GXM_MEMORY_ATTRIB_RW)) {
-        LOG_ERROR("GXM map rejected: alignment/attributes: address=0x{:08X}, size=0x{:08X}, attribs=0x{:08X}", address, size, attribs);
-        return std::nullopt;
-    }
+    if (address % KiB(4) || size % KiB(4) || !(attribs & SCE_GXM_MEMORY_ATTRIB_RW) || ((attribs & 0xFF) & ~SCE_GXM_MEMORY_ATTRIB_RW))
+        return fail("address or size not 4 KiB aligned, or bad attributes");
     // Only sceGxmMapMemory maps size 0
     if (!size && heap != GpuHeap::Memory)
-        return std::nullopt;
+        return fail("size 0 on a non-memory heap");
 
     // The checks and the insertion are under the lock, so no block registration comes between them
     const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
     // It keeps the block that holds the base with a lock ref
     auto lock = lock_block_at(*emuenv.kernel.obj_store.get<SysmemState>(), address);
-    if (!lock) {
-        LOG_ERROR("GXM map rejected: no guest memory block at address=0x{:08X}, size=0x{:08X}", address, size);
-        return std::nullopt;
-    }
+    if (!lock)
+        return fail("no memory block at this address");
     const MemBlock &block = *lock->block();
     const SceUInt32 access = (block.type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
     const SceUInt32 memory_type = (block.type & MEMBLOCK_TYPE_MEMORY_ATTR_MASK) >> MEMBLOCK_TYPE_MEMORY_ATTR_SHIFT;
     // Not a block for code, and CDRAM or main memory of a normal type
-    if (access & SCE_KERNEL_MEMORY_ACCESS_X) {
-        LOG_ERROR("GXM map rejected: executable guest memory at 0x{:08X}, block_type=0x{:08X}", address, block.type);
-        return std::nullopt;
-    }
-    if (block.part != PhyMemPart::GameCdram && memory_type != SCE_KERNEL_MEMORY_TYPE_NORMAL && memory_type != SCE_KERNEL_MEMORY_TYPE_NORMAL_NC) {
-        LOG_ERROR("GXM map rejected: unsupported memory type {} at 0x{:08X}, block_type=0x{:08X}", memory_type, address, block.type);
-        return std::nullopt;
-    }
-    if ((attribs & SCE_GXM_MEMORY_ATTRIB_WRITE) && !(access & SCE_KERNEL_MEMORY_ACCESS_W)) {
-        LOG_ERROR("GXM map rejected: write requested for non-writable memory at 0x{:08X}, block_type=0x{:08X}", address, block.type);
-        return std::nullopt;
-    }
+    if (access & SCE_KERNEL_MEMORY_ACCESS_X)
+        return fail("block is a code block");
+    if (block.part != PhyMemPart::GameCdram && memory_type != SCE_KERNEL_MEMORY_TYPE_NORMAL && memory_type != SCE_KERNEL_MEMORY_TYPE_NORMAL_NC)
+        return fail("block memory type not normal");
+    if ((attribs & SCE_GXM_MEMORY_ATTRIB_WRITE) && !(access & SCE_KERNEL_MEMORY_ACCESS_W))
+        return fail("write requested on a block that is not writable");
     // The whole range is in the block, in pages the app has
     const uint64_t end = static_cast<uint64_t>(address) + size;
-    if (end > static_cast<uint64_t>(block.vbase) + block.size || (size && !is_valid_addr_len(emuenv.mem, address, size))) {
-        LOG_ERROR("GXM map rejected: invalid/out-of-block range 0x{:08X}-0x{:08X}; block=0x{:08X}+0x{:08X}", address, static_cast<uint32_t>(end), block.vbase, block.size);
-        return std::nullopt;
-    }
+    if (end > static_cast<uint64_t>(block.vbase) + block.size || (size && !is_valid_addr_len(emuenv.mem, address, size)))
+        return fail("range goes outside the block or is not valid memory");
 
     auto &mappings = emuenv.gxm.memory_mapped_regions;
     // The mapping goes before the first one of its heap that starts at its end or above
@@ -1555,21 +1548,17 @@ static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_
         if (end <= next->base)
             break;
         // One that starts below the end of the range doesn't reach into it
-        if (address < static_cast<uint64_t>(next->base) + next->size) {
-            LOG_ERROR("GXM map rejected: overlaps existing mapping; new=0x{:08X}+0x{:08X}, existing=0x{:08X}+0x{:08X}", address, size, next->base, next->size);
-            return std::nullopt;
-        }
+        if (address < static_cast<uint64_t>(next->base) + next->size)
+            return fail("overlaps an existing mapping");
     }
     // An older app can't map size 0 at the base of a mapping that has a size
     if (next != mappings.end() && next->base == address && next->size && CALL_EXPORT(sceKernelGetMainModuleSdkVersion) < SIZE_ZERO_AT_MAPPING_VERSION)
-        return std::nullopt;
-    if (mappings.size() >= MAX_MAPPINGS) {
-        LOG_ERROR("GXM map rejected: mapping table full ({} entries), address=0x{:08X}, size=0x{:08X}", mappings.size(), address, size);
-        return std::nullopt;
-    }
+        return fail("older app with size 0 at a sized mapping");
+    if (mappings.size() >= MAX_MAPPINGS)
+        return fail("too many mappings");
     const std::optional<uint32_t> heap_offset = heap == GpuHeap::Memory ? std::optional<uint32_t>(0) : find_usse_heap_offset(mappings, heap, size);
     if (!heap_offset)
-        return std::nullopt;
+        return fail("no USSE heap space");
     mappings.emplace(next, address, size, attribs, heap, *heap_offset, std::move(*lock));
 
     // little big planet maps regions of size 0
@@ -3601,10 +3590,8 @@ EXPORT(int, sceGxmMapMemory, Ptr<void> base, uint32_t size, uint32_t attribs) {
     if (!base)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (!map_gpu_range(emuenv, thread_id, GpuHeap::Memory, base.address(), size, attribs)) {
-        LOG_ERROR("sceGxmMapMemory failed: base=0x{:08X}, size=0x{:08X}, attribs=0x{:08X}", base.address(), size, attribs);
+    if (!map_gpu_range(emuenv, thread_id, GpuHeap::Memory, base.address(), size, attribs))
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
-    }
     return 0;
 }
 
