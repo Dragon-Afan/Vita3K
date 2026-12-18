@@ -148,8 +148,10 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto block = alloc_block(emuenv.mem, *state, name.data(), *info, size, kernel_opt);
-    if (!block)
+    if (!block) {
+        LOG_ERROR("AllocMemBlock failed: name '{}' type {:#x} size {:#x} align {:#x} error {:#x}; free game {:#x} cdram {:#x} phycont {:#x}", name.data(), static_cast<uint32_t>(type), static_cast<uint32_t>(size), static_cast<uint32_t>(alignment), static_cast<uint32_t>(block.error()), static_cast<uint32_t>(free_size(*state, PhyMemPart::Game)), static_cast<uint32_t>(free_size(*state, PhyMemPart::GameCdram)), static_cast<uint32_t>(free_size(*state, PhyMemPart::PhyCont)));
         return RET_ERROR(block.error());
+    }
     // A block refused for its name keeps its memory
     if (const SceInt32 error = open_block(emuenv.kernel, *state, *block))
         return RET_ERROR(error);
