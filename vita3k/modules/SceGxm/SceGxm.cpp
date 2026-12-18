@@ -1547,20 +1547,16 @@ static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_
             continue;
         if (end <= next->base)
             break;
-        // A zero-sized mapping occupies no address range and must not block
-        // a non-empty mapping that happens to cover its base address.
-        // Only non-empty existing mappings can overlap this range.
-        if (next->size && address < static_cast<uint64_t>(next->base) + next->size) {
-            LOG_ERROR(
-                "GXM mapping conflict: new range [{:#x}, {:#x}) overlaps "
-                "existing mapping [{:#x}, {:#x}) (heap {})",
-                address,
-                end,
-                next->base,
-                static_cast<uint64_t>(next->base) + next->size,
-                static_cast<int>(next->heap)
-            );
-            return fail("overlaps an existing non-empty mapping");
+        // One that starts below the end of the range doesn't reach into it
+        if (address < static_cast<uint64_t>(next->base) + next->size) {
+            // The USSE heaps give every range its own place, so they can't overlap. The heap of
+            // sceGxmMapMemory only tells the GPU which memory it may read, and games do map ranges
+            // that overlap an existing one (Sword Art Online: Hollow Realization does it when it
+            // enters the first scene after a new character is made). Refusing it made the game get
+            // an error it doesn't handle and crash, so it is allowed.
+            if (heap != GpuHeap::Memory)
+                return fail("overlaps an existing mapping");
+            LOG_WARN("GPU memory mapping overlaps an existing mapping, allowed: new {:#x}+{:#x}, existing {:#x}+{:#x}", address, size, next->base, next->size);
         }
     }
     // An older app can't map size 0 at the base of a mapping that has a size
@@ -2828,9 +2824,17 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
         if (sizes.at(i) == SCE_GXM_MAX_UB_IN_FLOAT_UNIT) {
             // Bound the size by the mapping that holds the address
             const std::lock_guard<std::mutex> guard(gxm.gpu_mem_blocks_mutex);
-            const auto region = std::ranges::find_if(gxm.memory_mapped_regions, [&](const MemoryMapInfo &mapped) { return mapped.heap == GpuHeap::Memory && address - mapped.base < mapped.size; });
-            if (region != gxm.memory_mapped_regions.end()) {
-                region_left = region->size - (address - region->base);
+            // Mappings can overlap, so the one that reaches the furthest from the address is taken
+            bool found_region = false;
+            uint32_t longest_left = 0;
+            for (const MemoryMapInfo &mapped : gxm.memory_mapped_regions) {
+                if (mapped.heap == GpuHeap::Memory && address - mapped.base < mapped.size) {
+                    longest_left = std::max(longest_left, mapped.size - (address - mapped.base));
+                    found_region = true;
+                }
+            }
+            if (found_region) {
+                region_left = longest_left;
                 bytes_to_copy = std::min(region_left, bytes_to_copy);
             }
 
