@@ -114,10 +114,14 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
             if (const SimpleEventRef event = emuenv.kernel.kernel_objects.find<SimpleEvent>(display.vblank_event))
                 event->pulse_and_notify(VBLANK_EVENT_BIT, 0);
         }
-        const auto time_ms = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        const int64_t micro_per_frame = 1000000LL / rate;
-        const auto time_left = micro_per_frame - (time_ms % micro_per_frame);
-        std::this_thread::sleep_for(std::chrono::microseconds(time_left));
+        // The console's display runs at 59.94 Hz, not 60 Hz, and its videos are made for that rate. At a
+        // flat 60 Hz a video's frames slowly drift against the vblanks, which can show as flashing.
+        // Other vblank rates (settings, a faster screen) keep their plain period.
+        constexpr int64_t NATIVE_VBLANK_PERIOD_NS = 16'683'333;
+        const auto time_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const int64_t ns_per_frame = rate == NATIVE_VBLANK_RATE ? NATIVE_VBLANK_PERIOD_NS : 1'000'000'000LL / rate;
+        const auto time_left = ns_per_frame - (time_ns % ns_per_frame);
+        std::this_thread::sleep_for(std::chrono::nanoseconds(time_left));
     }
 }
 
