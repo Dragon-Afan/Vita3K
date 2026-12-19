@@ -142,6 +142,11 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
 static constexpr SceSize KERNEL_STACK_SIZE = KiB(4);
 // The page below a thread's stack, which has no memory
 static constexpr SceSize STACK_GUARD_SIZE = GUEST_PAGE_SIZE;
+// The page above a thread's stack, which has memory. A game can read past the top of its stack, for
+// example a copy of a fixed size taken from its SP (seen in Sword Art Online: Hollow Realization, PCSE00903).
+// On the console memory follows a stack, so such a read works. Without this page it hit unmapped
+// memory and the game crashed.
+static constexpr SceSize STACK_TOP_SLACK = GUEST_PAGE_SIZE;
 
 SceInt32 ThreadState::make_memory() {
     // A size that rounds to 0 pages, from 0 or one that wrapped, gets no stack
@@ -153,7 +158,7 @@ SceInt32 ThreadState::make_memory() {
         return error;
     const MemBlockTypeInfo &info = *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW);
     // The stack has a guard page below it, the TLS has the thread's words and the module's TLS
-    auto new_stack = alloc_block(mem, sysmem, name, info, STACK_GUARD_SIZE + stack_size, { .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW, .extraLow = STACK_GUARD_SIZE });
+    auto new_stack = alloc_block(mem, sysmem, name, info, STACK_GUARD_SIZE + stack_size + STACK_TOP_SLACK, { .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW, .extraLow = STACK_GUARD_SIZE });
     if (!new_stack) {
         uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
         return new_stack.error();
@@ -168,6 +173,8 @@ SceInt32 ThreadState::make_memory() {
     tls = std::move(*new_tls);
 
     memset(Ptr<void>(stack->mapped_base()).get(mem), 0xcc, stack_size);
+    // The page above the stack reads as zero
+    memset(Ptr<void>(stack->mapped_base() + stack_size).get(mem), 0, STACK_TOP_SLACK);
     memset(Ptr<void>(tls->vbase).get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
 
     tls_slot(TLS_THREAD_ID) = id;
